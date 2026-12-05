@@ -14,6 +14,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 
 # ---------- SETTINGS ----------
+# ⚠️ TERMUX TESTING KE LIYE DIRECT VALUES (GITHUB PAR UPLOAD KARTE WAQT ISKO os.getenv SE REPLACE KAREIN)
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 UPI_ID = os.getenv("UPI_ID", "yourupi@id")
@@ -39,7 +40,8 @@ CREATE TABLE IF NOT EXISTS products (
     name TEXT,
     price REAL,
     file_path TEXT,
-    is_sold INTEGER DEFAULT 0
+    is_sold INTEGER DEFAULT 0,
+    category TEXT DEFAULT 'other'
 )
 """)
 cur.execute("""
@@ -64,11 +66,18 @@ conn.commit()
 
 # --- FIX: Auto-Update Old Database ---
 try:
-    cur.execute("SELECT is_sold FROM products LIMIT 1")
+    cur.execute("SELECT is_sold, category FROM products LIMIT 1")
 except sqlite3.OperationalError:
-    cur.execute("ALTER TABLE products ADD COLUMN is_sold INTEGER DEFAULT 0")
+    try:
+        cur.execute("ALTER TABLE products ADD COLUMN is_sold INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cur.execute("ALTER TABLE products ADD COLUMN category TEXT DEFAULT 'other'")
+    except sqlite3.OperationalError:
+        pass
     conn.commit()
-    logging.info("Database updated with 'is_sold' column.")
+    logging.info("Database updated with new columns.")
 
 # ---------- BOT SETUP ----------
 bot = Bot(token=BOT_TOKEN)
@@ -105,8 +114,12 @@ def update_balance(uid, amount):
     cur.execute("UPDATE users SET balance = balance + ? WHERE user_id=?", (amount, uid))
     conn.commit()
 
-def get_available_products():
-    cur.execute("SELECT id, name, price FROM products WHERE is_sold = 0")
+def get_products_by_category(category):
+    cur.execute("SELECT id, name, price FROM products WHERE is_sold = 0 AND category = ?", (category,))
+    return cur.fetchall()
+
+def get_all_available_products():
+    cur.execute("SELECT id, name, price, category FROM products WHERE is_sold = 0")
     return cur.fetchall()
 
 def get_product(pid):
@@ -116,7 +129,8 @@ def get_product(pid):
 # ---------- KEYBOARDS ----------
 def main_menu(user_id):
     kb = [
-        [InlineKeyboardButton(text="🛒 Products", callback_data="products")],
+        [InlineKeyboardButton(text="📘 Facebook Accounts", callback_data="cat_facebook")],
+        [InlineKeyboardButton(text="📸 Instagram Accounts", callback_data="cat_instagram")],
         [InlineKeyboardButton(text="💰 My Balance", callback_data="balance"),
          InlineKeyboardButton(text="💳 Add Balance", callback_data="add_balance")],
         [InlineKeyboardButton(text="📦 My Purchases", callback_data="my_purchases")],
@@ -128,7 +142,8 @@ def main_menu(user_id):
 
 def admin_menu():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="➕ Add Product", callback_data="admin_add")],
+        [InlineKeyboardButton(text="➕ Add FB Account", callback_data="admin_add_fb")],
+        [InlineKeyboardButton(text="➕ Add IG Account", callback_data="admin_add_ig")],
         [InlineKeyboardButton(text="📦 Manage Products", callback_data="admin_list")],
         [InlineKeyboardButton(text="🧾 Sale History", callback_data="admin_history")],
         [InlineKeyboardButton(text="📊 Stats & Sales", callback_data="admin_stats")],
@@ -156,26 +171,31 @@ async def start(msg: Message):
     ensure_user(msg.from_user.id, msg.from_user.username or "")
     await msg.answer(
         f"👋 Welcome <b>{msg.from_user.first_name}</b>!\n\n"
-        "Yahan se aap unique accounts/files khareed sakte hain.\n\n"
-        "🛒 <b>Products</b> - available files dekhein\n"
+        "Yahan se aap unique accounts khareed sakte hain.\n\n"
+        "📘 <b>Facebook Accounts</b> - FB ID khareedein\n"
+        "📸 <b>Instagram Accounts</b> - Insta ID khareedein\n"
         "💰 <b>Balance</b> - apna balance dekhein\n"
-        "💳 <b>Add Balance</b> - QR scan karke balance add karein\n"
-        "📦 <b>My Purchases</b> - apni khareedi hui files dekhein",
+        "💳 <b>Add Balance</b> - balance add karein",
         reply_markup=main_menu(msg.from_user.id),
         parse_mode="HTML"
     )
 
-# ---------- PRODUCTS ----------
-@router.callback_query(F.data == "products")
-async def show_products(cb: CallbackQuery):
-    prods = get_available_products()
+# ---------- SHOW PRODUCTS (CATEGORY WISE) ----------
+@router.callback_query(F.data.startswith("cat_"))
+async def show_category_products(cb: CallbackQuery):
+    category = cb.data.split("_")[1]
+    prods = get_products_by_category(category)
+    
+    title = "📘 <b>Available Facebook Accounts:</b>" if category == "facebook" else "📸 <b>Available Instagram Accounts:</b>"
+    
     if not prods:
         await cb.message.edit_text(
-            "❌ Koi product available nahi hai abhi. Sab bik gaye hain!",
+            f"❌ Koi {category.capitalize()} account available nahi hai abhi. Sab bik gaye hain!",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Back to Menu", callback_data="back_main")]])
         )
         return
-    await cb.message.edit_text("🛒 <b>Available Products:</b>", parse_mode="HTML")
+        
+    await cb.message.edit_text(title, parse_mode="HTML")
     for pid, name, price in prods:
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="💵 Buy Now", callback_data=f"buy_{pid}")]
@@ -187,6 +207,7 @@ async def show_products(cb: CallbackQuery):
         )
     await cb.answer()
 
+# ---------- BUY PRODUCT ----------
 @router.callback_query(F.data.startswith("buy_"))
 async def buy_product(cb: CallbackQuery):
     pid = int(cb.data.split("_")[1])
@@ -196,14 +217,14 @@ async def buy_product(cb: CallbackQuery):
         await cb.answer("❌ Yeh product abhi bik chuka hai!", show_alert=True)
         return
 
-    _, name, price, _fp, _is_sold = prod
+    _, name, price, _fp, _is_sold, _cat = prod
     balance = get_balance(cb.from_user.id)
 
     if balance < price:
         short = price - balance
         kb = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="💳 Add Balance", callback_data="add_balance")],
-            [InlineKeyboardButton(text="🔙 Back", callback_data="products")]
+            [InlineKeyboardButton(text="🔙 Back", callback_data="back_main")]
         ])
         await cb.message.edit_text(
             f"❌ <b>Insufficient Balance</b>\n\n"
@@ -439,12 +460,24 @@ async def admin_panel(cb: CallbackQuery, state: FSMContext):
     await cb.message.edit_text("⚙️ <b>Admin Panel</b>", reply_markup=admin_menu(), parse_mode="HTML")
     await cb.answer()
 
-@router.callback_query(F.data == "admin_add")
-async def admin_add(cb: CallbackQuery, state: FSMContext):
+# --- Add FB Account ---
+@router.callback_query(F.data == "admin_add_fb")
+async def admin_add_fb(cb: CallbackQuery, state: FSMContext):
     if cb.from_user.id != ADMIN_ID:
         return
+    await state.update_data(category="facebook")
     await state.set_state(AdminStates.add_name)
-    await cb.message.edit_text("📝 Product ka naam bhejein (e.g. Instagram Account #1):", reply_markup=cancel_kb("admin"))
+    await cb.message.edit_text("📝 Facebook Account ka naam/details bhejein:", reply_markup=cancel_kb("admin"))
+    await cb.answer()
+
+# --- Add IG Account ---
+@router.callback_query(F.data == "admin_add_ig")
+async def admin_add_ig(cb: CallbackQuery, state: FSMContext):
+    if cb.from_user.id != ADMIN_ID:
+        return
+    await state.update_data(category="instagram")
+    await state.set_state(AdminStates.add_name)
+    await cb.message.edit_text("📝 Instagram Account ka naam/details bhejein:", reply_markup=cancel_kb("admin"))
     await cb.answer()
 
 @router.message(AdminStates.add_name)
@@ -470,15 +503,17 @@ async def admin_file(msg: Message, state: FSMContext):
     file_id = msg.document.file_id
     fname = msg.document.file_name
     local_path = os.path.join(FILES_DIR, f"{file_id}_{fname}")
+    category = data.get("category", "other")
 
     tg_file = await bot.get_file(file_id)
     await bot.download_file(tg_file.file_path, local_path)
 
-    cur.execute("INSERT INTO products(name, price, file_path, is_sold) VALUES(?,?,?, 0)", (data["name"], data["price"], local_path))
+    cur.execute("INSERT INTO products(name, price, file_path, is_sold, category) VALUES(?,?,?, 0, ?)", 
+                (data["name"], data["price"], local_path, category))
     conn.commit()
     await state.clear()
     await msg.answer(
-        f"✅ Product add ho gaya: <b>{data['name']}</b>\nAb yeh bikne ke liye ready hai!", 
+        f"✅ {category.capitalize()} Product add ho gaya: <b>{data['name']}</b>\nAb yeh bikne ke liye ready hai!", 
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Back to Admin Panel", callback_data="admin")]]),
         parse_mode="HTML"
     )
@@ -487,14 +522,15 @@ async def admin_file(msg: Message, state: FSMContext):
 async def admin_list(cb: CallbackQuery):
     if cb.from_user.id != ADMIN_ID:
         return
-    prods = get_available_products()
+    prods = get_all_available_products()
     if not prods:
         await cb.message.edit_text("Koi unsold product nahi hai. Sab bik gaye!", reply_markup=admin_menu())
         return
     await cb.message.edit_text("📦 <b>Unsold Products (Manage):</b>", parse_mode="HTML")
-    for pid, name, price in prods:
+    for pid, name, price, cat in prods:
+        emoji = "📘" if cat == "facebook" else "📸" if cat == "instagram" else "📦"
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"{name} (₹{price})", callback_data=f"manage_{pid}")]
+            [InlineKeyboardButton(text=f"{emoji} {name} (₹{price})", callback_data=f"manage_{pid}")]
         ])
         await cb.message.answer("👇", reply_markup=kb)
     await cb.message.answer("🔙 Back to Panel", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
@@ -511,10 +547,10 @@ async def manage_product(cb: CallbackQuery):
     if not prod or prod[4] == 1:
         await cb.answer("Yeh product pehle hi bik chuka hai ya mila nahi!", show_alert=True)
         return
-    _, name, price, _, is_sold = prod
+    _, name, price, _, is_sold, cat = prod
          
     await cb.message.edit_text(
-        f"📦 <b>{name}</b>\n💰 Price: ₹{price}\n\nKya karna hai?",
+        f"📦 <b>{name}</b>\nCategory: {cat.capitalize()}\n💰 Price: ₹{price}\n\nKya karna hai?",
         reply_markup=manage_product_kb(pid),
         parse_mode="HTML"
     )
@@ -562,7 +598,7 @@ async def admin_history(cb: CallbackQuery):
     if cb.from_user.id != ADMIN_ID:
         return
     cur.execute("""
-        SELECT u.user_id, p.name, p.price, pr.time 
+        SELECT u.user_id, p.name, p.price, pr.time, p.category 
         FROM purchases pr 
         JOIN products p ON pr.product_id = p.id 
         JOIN users u ON pr.user_id = u.user_id
@@ -577,9 +613,10 @@ async def admin_history(cb: CallbackQuery):
         return
 
     txt = "🧾 <b>Recent Sales (Top 20):</b>\n\n"
-    for uid, pname, price, time in history:
+    for uid, pname, price, time, cat in history:
         date = time.split("T")[0]
-        txt += f"👤 User ID: <code>{uid}</code>\n📦 {pname} - ₹{price} ({date})\n\n"
+        emoji = "📘" if cat == "facebook" else "📸" if cat == "instagram" else "📦"
+        txt += f"👤 User ID: <code>{uid}</code>\n{emoji} {pname} - ₹{price} ({date})\n\n"
         
     await cb.message.edit_text(txt, reply_markup=InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🔙 Back", callback_data="admin")]
@@ -652,7 +689,7 @@ async def admin_backup(cb: CallbackQuery):
     if os.path.exists("shop.db"):
         await cb.message.answer_document(
             FSInputFile("shop.db"),
-            caption="💾 <b>Database Backup</b>\n\nYeh aapki puri shop.db file hai. Isko safe rakhein taaki future me data loss na ho!",
+            caption="💾 <b>Database Backup</b>\n\nYeh aapki puri shop.db file hai. Isko safe rakhein!",
             parse_mode="HTML"
         )
     else:
@@ -668,7 +705,7 @@ async def admin_restore(cb: CallbackQuery, state: FSMContext):
     await cb.message.edit_text(
         "🔄 <b>Restore Database</b>\n\n"
         "Kripya apni purani <b>shop.db</b> file (document) bhejein.\n\n"
-        "<i>⚠️ Dhyan dein: Yeh aapke current data (users, products) ko permanently replace kar dega!</i>",
+        "<i>⚠️ Dhyan dein: Yeh aapke current data ko permanently replace kar dega!</i>",
         reply_markup=cancel_kb("admin"),
         parse_mode="HTML"
     )
@@ -676,7 +713,7 @@ async def admin_restore(cb: CallbackQuery, state: FSMContext):
 
 @router.message(AdminStates.waiting_db_restore, F.document)
 async def receive_db_restore(msg: Message, state: FSMContext):
-    global conn, cur # <--- YEH LINE FIX KI GAYI HAI (Sabse upar move kar di hai)
+    global conn, cur 
     
     if not msg.document.file_name.endswith(".db"):
         await msg.answer("❌ Kripya sirf `.db` file bhejein.", reply_markup=cancel_kb("admin"))
@@ -703,7 +740,7 @@ async def receive_db_restore(msg: Message, state: FSMContext):
         )
         
         await state.clear()
-        sys.exit(0) # Bot exit hoga, Railway/Termux usko dobara start kar dega
+        sys.exit(0) 
 
     except Exception as e:
         logging.error(f"Restore Error: {e}")
@@ -718,8 +755,14 @@ async def receive_db_restore(msg: Message, state: FSMContext):
 async def back_main(cb: CallbackQuery, state: FSMContext):
     await state.clear() 
     await cb.message.edit_text(
-        "Main menu:",
-        reply_markup=main_menu(cb.from_user.id)
+        f"👋 Welcome <b>{cb.from_user.first_name}</b>!\n\n"
+        "Yahan se aap unique accounts khareed sakte hain.\n\n"
+        "📘 <b>Facebook Accounts</b> - FB ID khareedein\n"
+        "📸 <b>Instagram Accounts</b> - Insta ID khareedein\n"
+        "💰 <b>Balance</b> - apna balance dekhein\n"
+        "💳 <b>Add Balance</b> - balance add karein",
+        reply_markup=main_menu(cb.from_user.id),
+        parse_mode="HTML"
     )
     await cb.answer()
 
