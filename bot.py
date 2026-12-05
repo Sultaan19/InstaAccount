@@ -2,7 +2,6 @@ import os
 import sqlite3
 import logging
 import sys
-import shutil
 from datetime import datetime
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.types import (
@@ -90,7 +89,7 @@ class AdminStates(StatesGroup):
     add_file = State()
     edit_price_new = State()
     broadcast_msg = State()
-    waiting_db_restore = State() # Naya State Restore ke liye
+    waiting_db_restore = State() 
 
 # ---------- HELPERS ----------
 def ensure_user(uid, username):
@@ -677,7 +676,8 @@ async def admin_restore(cb: CallbackQuery, state: FSMContext):
 
 @router.message(AdminStates.waiting_db_restore, F.document)
 async def receive_db_restore(msg: Message, state: FSMContext):
-    # Check karein ki file .db extension ki hai ya nahi
+    global conn, cur # <--- YEH LINE FIX KI GAYI HAI (Sabse upar move kar di hai)
+    
     if not msg.document.file_name.endswith(".db"):
         await msg.answer("❌ Kripya sirf `.db` file bhejein.", reply_markup=cancel_kb("admin"))
         return
@@ -685,16 +685,13 @@ async def receive_db_restore(msg: Message, state: FSMContext):
     status_msg = await msg.answer("⏳ Database restore ho raha hai, kripya wait karein...")
     
     try:
-        # 1. Purana connection band karein
         conn.close()
 
-        # 2. Nayi file download karein
         file_id = msg.document.file_id
         tg_file = await bot.get_file(file_id)
         temp_path = "temp_new_shop.db"
         await bot.download_file(tg_file.file_path, temp_path)
 
-        # 3. Purane DB ko replace karein
         if os.path.exists("shop.db"):
             os.remove("shop.db")
         os.rename(temp_path, "shop.db")
@@ -705,18 +702,15 @@ async def receive_db_restore(msg: Message, state: FSMContext):
             parse_mode="HTML"
         )
         
-        # 4. State clear karein aur bot ko restart karein (Railway will auto-restart)
         await state.clear()
-        sys.exit(0) # Bot exit hoga, Railway usko dobara start kar dega
+        sys.exit(0) # Bot exit hoga, Railway/Termux usko dobara start kar dega
 
     except Exception as e:
         logging.error(f"Restore Error: {e}")
         await status_msg.edit_text(
-            f"❌ <b>Restore Failed!</b>\n\nError: {e}\n\nAapko manually Railway se redeploy karna padega.",
+            f"❌ <b>Restore Failed!</b>\n\nError: {e}\n\nAapko manually redeploy karna padega.",
             parse_mode="HTML"
         )
-        # Agar fail ho jaye toh connection wapas open karne ki koshish karein
-        global conn, cur
         conn = sqlite3.connect("shop.db", check_same_thread=False)
         cur = conn.cursor()
 
