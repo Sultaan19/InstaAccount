@@ -17,6 +17,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 # ⚠️ TERMUX TESTING KE LIYE DIRECT VALUES (GITHUB PAR UPLOAD KARTE WAQT ISKO os.getenv SE REPLACE KAREIN)
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+UPI_ID = os.getenv("UPI_ID", "")
 QR_IMAGE = "qr_code.png"
 FILES_DIR = "files"
 
