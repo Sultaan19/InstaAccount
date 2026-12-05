@@ -25,7 +25,6 @@ logging.basicConfig(level=logging.INFO)
 conn = sqlite3.connect("shop.db", check_same_thread=False)
 cur = conn.cursor()
 
-# Naya column 'is_sold' add kar rahe hain
 cur.execute("""
 CREATE TABLE IF NOT EXISTS users (
     user_id INTEGER PRIMARY KEY,
@@ -62,6 +61,15 @@ CREATE TABLE IF NOT EXISTS deposits (
 """)
 conn.commit()
 
+# --- FIX: Auto-Update Old Database ---
+try:
+    cur.execute("SELECT is_sold FROM products LIMIT 1")
+except sqlite3.OperationalError:
+    # Agar purane database me is_sold nahi hai, toh add kar do
+    cur.execute("ALTER TABLE products ADD COLUMN is_sold INTEGER DEFAULT 0")
+    conn.commit()
+    logging.info("Database updated with 'is_sold' column.")
+
 # ---------- BOT SETUP ----------
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
@@ -83,10 +91,6 @@ class AdminStates(StatesGroup):
     broadcast_msg = State()
 
 # ---------- HELPERS ----------
-def get_user(uid):
-    cur.execute("SELECT * FROM users WHERE user_id=?", (uid,))
-    return cur.fetchone()
-
 def ensure_user(uid, username):
     cur.execute("INSERT OR IGNORE INTO users(user_id, username) VALUES(?,?)", (uid, username))
     conn.commit()
@@ -100,7 +104,6 @@ def update_balance(uid, amount):
     cur.execute("UPDATE users SET balance = balance + ? WHERE user_id=?", (amount, uid))
     conn.commit()
 
-# Sirf wahi products laayega jo bhide nahi hain (is_sold = 0)
 def get_available_products():
     cur.execute("SELECT id, name, price FROM products WHERE is_sold = 0")
     return cur.fetchall()
@@ -143,6 +146,11 @@ def manage_product_kb(pid):
         [InlineKeyboardButton(text="🔙 Back", callback_data="admin_list")]
     ])
 
+def cancel_kb(dest="back_main"):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="❌ Cancel / Back", callback_data=dest)]
+    ])
+
 # ---------- START ----------
 @router.message(CommandStart())
 async def start(msg: Message):
@@ -161,10 +169,12 @@ async def start(msg: Message):
 # ---------- PRODUCTS ----------
 @router.callback_query(F.data == "products")
 async def show_products(cb: CallbackQuery):
-    # Sirf available (unsold) products aayenge
     prods = get_available_products()
     if not prods:
-        await cb.message.edit_text("❌ Koi product available nahi hai abhi. Sab bik gaye hain!")
+        await cb.message.edit_text(
+            "❌ Koi product available nahi hai abhi. Sab bik gaye hain!",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Back to Menu", callback_data="back_main")]])
+        )
         return
     await cb.message.edit_text("🛒 <b>Available Products:</b>", parse_mode="HTML")
     for pid, name, price in prods:
@@ -183,7 +193,6 @@ async def buy_product(cb: CallbackQuery):
     pid = int(cb.data.split("_")[1])
     prod = get_product(pid)
     
-    # Check if product exists and is not already sold
     if not prod or prod[4] == 1:
         await cb.answer("❌ Yeh product abhi bik chuka hai!", show_alert=True)
         return
@@ -208,7 +217,6 @@ async def buy_product(cb: CallbackQuery):
         await cb.answer()
         return
 
-    # Deduct balance, mark as sold, and deliver file
     update_balance(cb.from_user.id, -price)
     cur.execute("UPDATE products SET is_sold = 1 WHERE id=?", (pid,))
     cur.execute("INSERT INTO purchases(user_id, product_id, time) VALUES(?,?,?)",
@@ -229,12 +237,13 @@ async def buy_product(cb: CallbackQuery):
             f"💰 Price: ₹{price}",
             parse_mode="HTML"
         )
-        # Update the message so button disappears
-        await cb.message.edit_text(f"✅ Aapne <b>{name}</b> khareed liya hai! File upar bhej di gayi hai.\n\nYeh product ab sold out ho gaya hai.", parse_mode="HTML")
-    else:
-        await cb.message.answer(
-            f"⚠️ File missing. Admin ko contact karein.\nPurchase ID: #{pid}"
+        await cb.message.edit_text(
+            f"✅ Aapne <b>{name}</b> khareed liya hai! File upar bhej di gayi hai.\n\nYeh product ab sold out ho gaya hai.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Back to Menu", callback_data="back_main")]]),
+            parse_mode="HTML"
         )
+    else:
+        await cb.message.answer(f"⚠️ File missing. Admin ko contact karein.\nPurchase ID: #{pid}")
     await cb.answer("✅ Purchase successful!")
 
 # ---------- MY PURCHASES ----------
@@ -283,6 +292,7 @@ async def add_balance(cb: CallbackQuery, state: FSMContext):
     await cb.message.edit_text(
         "💳 <b>Add Balance</b>\n\n"
         "Kitne rupees add karne hain? Sirf number likhein (e.g. 100):",
+        reply_markup=cancel_kb("back_main"),
         parse_mode="HTML"
     )
     await cb.answer()
@@ -294,11 +304,10 @@ async def ask_amount(msg: Message, state: FSMContext):
         if amt <= 0:
             raise ValueError
     except:
-        await msg.answer("❌ Valid amount likhein (e.g. 100)")
+        await msg.answer("❌ Valid amount likhein (e.g. 100)", reply_markup=cancel_kb("back_main"))
         return
 
     await state.update_data(amount=amt)
-
     qr_file = None
     for ext in ["png", "jpg", "jpeg", "PNG", "JPG", "JPEG"]:
         if os.path.exists(f"qr_code.{ext}"):
@@ -318,31 +327,27 @@ async def ask_amount(msg: Message, state: FSMContext):
                 ),
                 parse_mode="HTML"
             )
-        except Exception as e:
-            await msg.answer(f"⚠️ QR File me error hai. Admin se contact karein.")
+        except Exception:
+            await msg.answer("⚠️ QR File me error hai. Admin se contact karein.", reply_markup=cancel_kb("back_main"))
     else:
-        await msg.answer("⚠️ QR not configured. Admin se contact karein.")
+        await msg.answer("⚠️ QR not configured. Admin se contact karein.", reply_markup=cancel_kb("back_main"))
 
-    await msg.answer("🔢 Ab apna UTR number bhejein:")
+    await msg.answer("🔢 Ab apna UTR number bhejein:", reply_markup=cancel_kb("back_main"))
     await state.set_state(UserStates.waiting_utr)
 
 @router.message(UserStates.waiting_utr)
 async def receive_utr(msg: Message, state: FSMContext):
     utr = msg.text.strip()
     if len(utr) < 8:
-        await msg.answer("❌ Invalid UTR. Sahi UTR bhejein (kam se kam 8 digits).")
+        await msg.answer("❌ Invalid UTR. Sahi UTR bhejein (kam se kam 8 digits).", reply_markup=cancel_kb("back_main"))
         return
 
     data = await state.get_data()
     amt = data.get("amount", 0)
 
-    cur.execute(
-        "INSERT INTO deposits(user_id, amount, utr, time) VALUES(?,?,?,?)",
-        (msg.from_user.id, amt, utr, datetime.now().isoformat())
-    )
+    cur.execute("INSERT INTO deposits(user_id, amount, utr, time) VALUES(?,?,?,?)", (msg.from_user.id, amt, utr, datetime.now().isoformat()))
     conn.commit()
     dep_id = cur.lastrowid
-
     await state.clear()
 
     await msg.answer(
@@ -351,6 +356,7 @@ async def receive_utr(msg: Message, state: FSMContext):
         f"🔢 UTR: <code>{utr}</code>\n"
         f"🆔 Request ID: #{dep_id}\n\n"
         f"Admin verify karega aur balance add hoga. Please wait...",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Back to Menu", callback_data="back_main")]]),
         parse_mode="HTML"
     )
 
@@ -414,16 +420,20 @@ async def reject_deposit(cb: CallbackQuery):
 # ---------- SUPPORT ----------
 @router.callback_query(F.data == "support")
 async def support(cb: CallbackQuery):
-    await cb.message.answer(
+    await cb.message.edit_text(
         "📞 <b>Support</b>\n\nKisi bhi problem ke liye admin se contact karein:\n"
         f"👤 Admin: @YourUsernameHere\n", 
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 Back to Menu", callback_data="back_main")]
+        ]),
         parse_mode="HTML"
     )
     await cb.answer()
 
 # ---------- ADMIN PANEL ----------
 @router.callback_query(F.data == "admin")
-async def admin_panel(cb: CallbackQuery):
+async def admin_panel(cb: CallbackQuery, state: FSMContext):
+    await state.clear() 
     if cb.from_user.id != ADMIN_ID:
         await cb.answer("Not allowed", show_alert=True)
         return
@@ -435,25 +445,25 @@ async def admin_add(cb: CallbackQuery, state: FSMContext):
     if cb.from_user.id != ADMIN_ID:
         return
     await state.set_state(AdminStates.add_name)
-    await cb.message.edit_text("📝 Product ka naam bhejein (e.g. Instagram Account #1):")
+    await cb.message.edit_text("📝 Product ka naam bhejein (e.g. Instagram Account #1):", reply_markup=cancel_kb("admin"))
     await cb.answer()
 
 @router.message(AdminStates.add_name)
 async def admin_name(msg: Message, state: FSMContext):
     await state.update_data(name=msg.text)
     await state.set_state(AdminStates.add_price)
-    await msg.answer("💰 Price (₹) likhein:")
+    await msg.answer("💰 Price (₹) likhein:", reply_markup=cancel_kb("admin"))
 
 @router.message(AdminStates.add_price)
 async def admin_price(msg: Message, state: FSMContext):
     try:
         price = float(msg.text)
     except:
-        await msg.answer("❌ Valid number likhein")
+        await msg.answer("❌ Valid number likhein", reply_markup=cancel_kb("admin"))
         return
     await state.update_data(price=price)
     await state.set_state(AdminStates.add_file)
-    await msg.answer("📎 Ab file/details bhejein (document me ID-Password ya file):")
+    await msg.answer("📎 Ab file/details bhejein (document me ID-Password ya file):", reply_markup=cancel_kb("admin"))
 
 @router.message(AdminStates.add_file, F.document)
 async def admin_file(msg: Message, state: FSMContext):
@@ -465,18 +475,20 @@ async def admin_file(msg: Message, state: FSMContext):
     tg_file = await bot.get_file(file_id)
     await bot.download_file(tg_file.file_path, local_path)
 
-    cur.execute("INSERT INTO products(name, price, file_path, is_sold) VALUES(?,?,?, 0)",
-                (data["name"], data["price"], local_path))
+    cur.execute("INSERT INTO products(name, price, file_path, is_sold) VALUES(?,?,?, 0)", (data["name"], data["price"], local_path))
     conn.commit()
     await state.clear()
-    await msg.answer(f"✅ Product add ho gaya: <b>{data['name']}</b>\nAb yeh bikne ke liye ready hai!", parse_mode="HTML")
+    await msg.answer(
+        f"✅ Product add ho gaya: <b>{data['name']}</b>\nAb yeh bikne ke liye ready hai!", 
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Back to Admin Panel", callback_data="admin")]]),
+        parse_mode="HTML"
+    )
 
-# --- Admin View & Manage Products (Only Unsold) ---
 @router.callback_query(F.data == "admin_list")
 async def admin_list(cb: CallbackQuery):
     if cb.from_user.id != ADMIN_ID:
         return
-    prods = get_available_products() # Sirf unsold dikhayega
+    prods = get_available_products()
     if not prods:
         await cb.message.edit_text("Koi unsold product nahi hai. Sab bik gaye!", reply_markup=admin_menu())
         return
@@ -497,14 +509,10 @@ async def manage_product(cb: CallbackQuery):
         return
     pid = int(cb.data.split("_")[1])
     prod = get_product(pid)
-    if not prod:
-        await cb.answer("Not found", show_alert=True)
+    if not prod or prod[4] == 1:
+        await cb.answer("Yeh product pehle hi bik chuka hai ya mila nahi!", show_alert=True)
         return
     _, name, price, _, is_sold = prod
-    
-    if is_sold == 1:
-         await cb.answer("Yeh product pehle hi bik chuka hai!", show_alert=True)
-         return
          
     await cb.message.edit_text(
         f"📦 <b>{name}</b>\n💰 Price: ₹{price}\n\nKya karna hai?",
@@ -521,7 +529,7 @@ async def edit_price(cb: CallbackQuery, state: FSMContext):
     pid = int(cb.data.split("_")[1])
     await state.update_data(edit_pid=pid)
     await state.set_state(AdminStates.edit_price_new)
-    await cb.message.edit_text("💰 Naya price (₹) likhein:")
+    await cb.message.edit_text("💰 Naya price (₹) likhein:", reply_markup=cancel_kb("admin"))
     await cb.answer()
 
 @router.message(AdminStates.edit_price_new)
@@ -529,15 +537,14 @@ async def save_new_price(msg: Message, state: FSMContext):
     try:
         new_price = float(msg.text)
     except:
-        await msg.answer("❌ Valid number likhein")
+        await msg.answer("❌ Valid number likhein", reply_markup=cancel_kb("admin"))
         return
     data = await state.get_data()
     pid = data["edit_pid"]
     cur.execute("UPDATE products SET price=? WHERE id=?", (new_price, pid))
     conn.commit()
     await state.clear()
-    await msg.answer(f"✅ Price update ho gaya: ₹{new_price}")
-    await admin_panel(msg)
+    await msg.answer(f"✅ Price update ho gaya: ₹{new_price}", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Admin Panel", callback_data="admin")]]))
 
 # --- Delete Product ---
 @router.callback_query(F.data.startswith("delprod_"))
@@ -614,7 +621,7 @@ async def admin_broadcast(cb: CallbackQuery, state: FSMContext):
     if cb.from_user.id != ADMIN_ID:
         return
     await state.set_state(AdminStates.broadcast_msg)
-    await cb.message.edit_text("📢 Sabhi users ko bhejne ke liye message likhein:")
+    await cb.message.edit_text("📢 Sabhi users ko bhejne ke liye message likhein:", reply_markup=cancel_kb("admin"))
     await cb.answer()
 
 @router.message(AdminStates.broadcast_msg)
@@ -633,15 +640,29 @@ async def send_broadcast(msg: Message, state: FSMContext):
         except:
             fail += 1
             
-    await status_msg.edit_text(f"✅ Broadcast sent!\n\nSuccess: {success}\nFailed: {fail}")
+    await status_msg.edit_text(
+        f"✅ Broadcast sent!\n\nSuccess: {success}\nFailed: {fail}",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Back to Admin Panel", callback_data="admin")]])
+    )
 
 @router.callback_query(F.data == "back_main")
-async def back_main(cb: CallbackQuery):
+async def back_main(cb: CallbackQuery, state: FSMContext):
+    await state.clear() 
     await cb.message.edit_text(
         "Main menu:",
         reply_markup=main_menu(cb.from_user.id)
     )
     await cb.answer()
+
+# ---------- GET DATABASE FILE ----------
+@router.message(Command("getdb"))
+async def get_db_file(msg: Message):
+    if msg.from_user.id != ADMIN_ID:
+        return
+    if os.path.exists("shop.db"):
+        await msg.answer_document(FSInputFile("shop.db"), caption="📁 Backup Database File")
+    else:
+        await msg.answer("❌ Database file nahi mili.")
 
 # ---------- RUN ----------
 async def main():
