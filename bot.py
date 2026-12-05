@@ -339,7 +339,7 @@ async def ask_amount(msg: Message, state: FSMContext):
                 FSInputFile(qr_file),
                 caption=(
                     f"💰 <b>Amount:</b> ₹{amt}\n\n"
-                    f"📱 Upar QR scan karke payment karein.\n"
+                    f"📱 Upar QR scan karke payment karein.\n\n"
                     f"Payment ke baad <b>UTR number</b> bhejein.\n"
                     f"(UTR 12-digit number hota hai)"
                 ),
