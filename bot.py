@@ -117,10 +117,6 @@ def get_products_by_category(category):
     cur.execute("SELECT id, name, price FROM products WHERE is_sold = 0 AND category = ?", (category,))
     return cur.fetchall()
 
-def get_all_available_products():
-    cur.execute("SELECT id, name, price, category FROM products WHERE is_sold = 0")
-    return cur.fetchall()
-
 def get_product(pid):
     cur.execute("SELECT * FROM products WHERE id=?", (pid,))
     return cur.fetchone()
@@ -143,7 +139,8 @@ def admin_menu():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="➕ Add FB Account", callback_data="admin_add_fb")],
         [InlineKeyboardButton(text="➕ Add IG Account", callback_data="admin_add_ig")],
-        [InlineKeyboardButton(text="📦 Manage Products", callback_data="admin_list")],
+        [InlineKeyboardButton(text="📘 Manage FB Accounts", callback_data="admin_list_fb")],
+        [InlineKeyboardButton(text="📸 Manage IG Accounts", callback_data="admin_list_ig")],
         [InlineKeyboardButton(text="🧾 Sale History", callback_data="admin_history")],
         [InlineKeyboardButton(text="📊 Stats & Sales", callback_data="admin_stats")],
         [InlineKeyboardButton(text="📢 Broadcast Message", callback_data="admin_broadcast")],
@@ -156,7 +153,7 @@ def manage_product_kb(pid):
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="✏️ Change Price", callback_data=f"editprice_{pid}")],
         [InlineKeyboardButton(text="🗑️ Delete Product", callback_data=f"delprod_{pid}")],
-        [InlineKeyboardButton(text="🔙 Back", callback_data="admin_list")]
+        [InlineKeyboardButton(text="🔙 Back to Admin Panel", callback_data="admin")]
     ])
 
 def cancel_kb(dest="back_main"):
@@ -516,21 +513,28 @@ async def admin_file(msg: Message, state: FSMContext):
         parse_mode="HTML"
     )
 
-@router.callback_query(F.data == "admin_list")
-async def admin_list(cb: CallbackQuery):
+# --- Admin View & Manage Products (Category Wise) ---
+@router.callback_query(F.data.startswith("admin_list_"))
+async def admin_list_category(cb: CallbackQuery):
     if cb.from_user.id != ADMIN_ID:
         return
-    prods = get_all_available_products()
+    category = cb.data.split("_")[2] # 'fb' or 'ig'
+    db_category = "facebook" if category == "fb" else "instagram"
+    
+    prods = get_products_by_category(db_category)
+    title = "📘 <b>Unsold Facebook Accounts:</b>" if db_category == "facebook" else "📸 <b>Unsold Instagram Accounts:</b>"
+    
     if not prods:
-        await cb.message.edit_text("Koi unsold product nahi hai. Sab bik gaye!", reply_markup=admin_menu())
+        await cb.message.edit_text(f"Koi unsold {db_category.capitalize()} product nahi hai. Sab bik gaye!", reply_markup=admin_menu())
         return
-    await cb.message.edit_text("📦 <b>Unsold Products (Manage):</b>", parse_mode="HTML")
-    for pid, name, price, cat in prods:
-        emoji = "📘" if cat == "facebook" else "📸" if cat == "instagram" else "📦"
+        
+    await cb.message.edit_text(title, parse_mode="HTML")
+    for pid, name, price in prods:
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"{emoji} {name} (₹{price})", callback_data=f"manage_{pid}")]
+            [InlineKeyboardButton(text=f"{name} (₹{price})", callback_data=f"manage_{pid}")]
         ])
         await cb.message.answer("👇", reply_markup=kb)
+        
     await cb.message.answer("🔙 Back to Panel", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🔙 Back", callback_data="admin")]
     ]))
@@ -587,8 +591,7 @@ async def delete_product(cb: CallbackQuery):
     pid = int(cb.data.split("_")[1])
     cur.execute("DELETE FROM products WHERE id=?", (pid,))
     conn.commit()
-    await cb.message.edit_text("🗑️ Product delete ho gaya!")
-    await admin_list(cb)
+    await cb.message.edit_text("🗑️ Product delete ho gaya!", reply_markup=admin_menu())
 
 # --- Admin Sale History ---
 @router.callback_query(F.data == "admin_history")
