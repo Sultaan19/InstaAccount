@@ -1,6 +1,8 @@
 import os
 import sqlite3
 import logging
+import sys
+import shutil
 from datetime import datetime
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.types import (
@@ -65,7 +67,6 @@ conn.commit()
 try:
     cur.execute("SELECT is_sold FROM products LIMIT 1")
 except sqlite3.OperationalError:
-    # Agar purane database me is_sold nahi hai, toh add kar do
     cur.execute("ALTER TABLE products ADD COLUMN is_sold INTEGER DEFAULT 0")
     conn.commit()
     logging.info("Database updated with 'is_sold' column.")
@@ -89,6 +90,7 @@ class AdminStates(StatesGroup):
     add_file = State()
     edit_price_new = State()
     broadcast_msg = State()
+    waiting_db_restore = State() # Naya State Restore ke liye
 
 # ---------- HELPERS ----------
 def ensure_user(uid, username):
@@ -112,10 +114,6 @@ def get_product(pid):
     cur.execute("SELECT * FROM products WHERE id=?", (pid,))
     return cur.fetchone()
 
-def has_bought(uid, pid):
-    cur.execute("SELECT id FROM purchases WHERE user_id=? AND product_id=?", (uid, pid))
-    return cur.fetchone() is not None
-
 # ---------- KEYBOARDS ----------
 def main_menu(user_id):
     kb = [
@@ -136,6 +134,8 @@ def admin_menu():
         [InlineKeyboardButton(text="🧾 Sale History", callback_data="admin_history")],
         [InlineKeyboardButton(text="📊 Stats & Sales", callback_data="admin_stats")],
         [InlineKeyboardButton(text="📢 Broadcast Message", callback_data="admin_broadcast")],
+        [InlineKeyboardButton(text="💾 Backup DB", callback_data="admin_backup"),
+         InlineKeyboardButton(text="🔄 Restore DB", callback_data="admin_restore")],
         [InlineKeyboardButton(text="🔙 Back", callback_data="back_main")],
     ])
 
@@ -645,6 +645,81 @@ async def send_broadcast(msg: Message, state: FSMContext):
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Back to Admin Panel", callback_data="admin")]])
     )
 
+# --- Download Database Backup ---
+@router.callback_query(F.data == "admin_backup")
+async def admin_backup(cb: CallbackQuery):
+    if cb.from_user.id != ADMIN_ID:
+        return
+    if os.path.exists("shop.db"):
+        await cb.message.answer_document(
+            FSInputFile("shop.db"),
+            caption="💾 <b>Database Backup</b>\n\nYeh aapki puri shop.db file hai. Isko safe rakhein taaki future me data loss na ho!",
+            parse_mode="HTML"
+        )
+    else:
+        await cb.answer("❌ Database file nahi mili.", show_alert=True)
+    await cb.answer()
+
+# --- Restore Database ---
+@router.callback_query(F.data == "admin_restore")
+async def admin_restore(cb: CallbackQuery, state: FSMContext):
+    if cb.from_user.id != ADMIN_ID:
+        return
+    await state.set_state(AdminStates.waiting_db_restore)
+    await cb.message.edit_text(
+        "🔄 <b>Restore Database</b>\n\n"
+        "Kripya apni purani <b>shop.db</b> file (document) bhejein.\n\n"
+        "<i>⚠️ Dhyan dein: Yeh aapke current data (users, products) ko permanently replace kar dega!</i>",
+        reply_markup=cancel_kb("admin"),
+        parse_mode="HTML"
+    )
+    await cb.answer()
+
+@router.message(AdminStates.waiting_db_restore, F.document)
+async def receive_db_restore(msg: Message, state: FSMContext):
+    # Check karein ki file .db extension ki hai ya nahi
+    if not msg.document.file_name.endswith(".db"):
+        await msg.answer("❌ Kripya sirf `.db` file bhejein.", reply_markup=cancel_kb("admin"))
+        return
+
+    status_msg = await msg.answer("⏳ Database restore ho raha hai, kripya wait karein...")
+    
+    try:
+        # 1. Purana connection band karein
+        conn.close()
+
+        # 2. Nayi file download karein
+        file_id = msg.document.file_id
+        tg_file = await bot.get_file(file_id)
+        temp_path = "temp_new_shop.db"
+        await bot.download_file(tg_file.file_path, temp_path)
+
+        # 3. Purane DB ko replace karein
+        if os.path.exists("shop.db"):
+            os.remove("shop.db")
+        os.rename(temp_path, "shop.db")
+
+        await status_msg.edit_text(
+            "✅ <b>Database Successfully Restored!</b>\n\n"
+            "Ab bot khud ko restart kar raha hai taaki naya data load ho sake. Kripya 10-15 seconds wait karein aur phir /start dabayein.",
+            parse_mode="HTML"
+        )
+        
+        # 4. State clear karein aur bot ko restart karein (Railway will auto-restart)
+        await state.clear()
+        sys.exit(0) # Bot exit hoga, Railway usko dobara start kar dega
+
+    except Exception as e:
+        logging.error(f"Restore Error: {e}")
+        await status_msg.edit_text(
+            f"❌ <b>Restore Failed!</b>\n\nError: {e}\n\nAapko manually Railway se redeploy karna padega.",
+            parse_mode="HTML"
+        )
+        # Agar fail ho jaye toh connection wapas open karne ki koshish karein
+        global conn, cur
+        conn = sqlite3.connect("shop.db", check_same_thread=False)
+        cur = conn.cursor()
+
 @router.callback_query(F.data == "back_main")
 async def back_main(cb: CallbackQuery, state: FSMContext):
     await state.clear() 
@@ -653,16 +728,6 @@ async def back_main(cb: CallbackQuery, state: FSMContext):
         reply_markup=main_menu(cb.from_user.id)
     )
     await cb.answer()
-
-# ---------- GET DATABASE FILE ----------
-@router.message(Command("getdb"))
-async def get_db_file(msg: Message):
-    if msg.from_user.id != ADMIN_ID:
-        return
-    if os.path.exists("shop.db"):
-        await msg.answer_document(FSInputFile("shop.db"), caption="📁 Backup Database File")
-    else:
-        await msg.answer("❌ Database file nahi mili.")
 
 # ---------- RUN ----------
 async def main():
