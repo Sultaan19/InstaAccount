@@ -421,7 +421,7 @@ async def reject_deposit(cb: CallbackQuery):
 async def support(cb: CallbackQuery):
     await cb.message.edit_text(
         "📞 <b>Support</b>\n\nKisi bhi problem ke liye admin se contact karein:\n"
-        f"👤 Admin: @YourUsernameHere\n", 
+        f"👤 Admin: @encxps\n", 
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="🔙 Back to Menu", callback_data="back_main")]
         ]),
