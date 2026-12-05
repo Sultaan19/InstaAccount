@@ -17,7 +17,6 @@ from aiogram.fsm.storage.memory import MemoryStorage
 # ⚠️ TERMUX TESTING KE LIYE DIRECT VALUES (GITHUB PAR UPLOAD KARTE WAQT ISKO os.getenv SE REPLACE KAREIN)
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
-UPI_ID = os.getenv("UPI_ID", "")
 QR_IMAGE = "qr_code.png"
 FILES_DIR = "files"
 
@@ -341,7 +340,6 @@ async def ask_amount(msg: Message, state: FSMContext):
                 caption=(
                     f"💰 <b>Amount:</b> ₹{amt}\n\n"
                     f"📱 Upar QR scan karke payment karein.\n"
-                    f"UPI: <code>{UPI_ID}</code>\n\n"
                     f"Payment ke baad <b>UTR number</b> bhejein.\n"
                     f"(UTR 12-digit number hota hai)"
                 ),
